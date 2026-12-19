@@ -118,6 +118,12 @@ class BoringNotchXPCHelper: NSObject, BoringNotchXPCHelperProtocol {
         }
         var b: Float = 0
         if displayServicesGetBrightness(displayID: displayID, out: &b) {
+            // User brightness can read 1.0 while the backlight's linear level is
+            // still below its SDR max (e.g. set by the system keys/slider). Don't
+            // report 100% until the panel is actually at full.
+            if b >= 0.999, let linear = displayServicesGetLinearBrightness(displayID: displayID), linear < 0.995 {
+                b = min(b, 0.99)
+            }
             reply(NSNumber(value: b))
             return
         }
@@ -199,10 +205,11 @@ class BoringNotchXPCHelper: NSObject, BoringNotchXPCHelperProtocol {
         let ok = displayServicesSetBrightness(displayID: displayID, value: value)
         // User brightness of 1.0 alone often leaves headroom on Apple displays —
         // SetLinearBrightness is required to actually hit full.
+        // Never write linear 0: that switches the backlight fully off, and
+        // CoreBrightness then restores its minimum -> black flash, then back on.
+        // Levels below the hardware minimum are done by SoftwareDimmingOverlay.
         if value >= 0.999 {
             _ = displayServicesSetLinearBrightness(displayID: displayID, value: 1.0)
-        } else if value <= 0.001 {
-            _ = displayServicesSetLinearBrightness(displayID: displayID, value: 0.0)
         }
         return ok
     }
@@ -295,6 +302,14 @@ class BoringNotchXPCHelper: NSObject, BoringNotchXPCHelperProtocol {
         typealias Fn = @convention(c) (CGDirectDisplayID, Float) -> Int32
         let fn = unsafeBitCast(sym, to: Fn.self)
         return fn(displayID, value) == 0
+    }
+
+    private func displayServicesGetLinearBrightness(displayID: CGDirectDisplayID) -> Float? {
+        guard let sym = dlsym(DisplayServicesHandle.handle, "DisplayServicesGetLinearBrightness") else { return nil }
+        typealias Fn = @convention(c) (CGDirectDisplayID, UnsafeMutablePointer<Float>) -> Int32
+        let fn = unsafeBitCast(sym, to: Fn.self)
+        var tmp: Float = 0
+        return fn(displayID, &tmp) == 0 ? tmp : nil
     }
 
     private func displayServicesCanChangeBrightness(displayID: CGDirectDisplayID) -> Bool {

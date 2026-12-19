@@ -80,6 +80,19 @@ final class BrightnessManager: ObservableObject {
 		let direction: Float = delta >= 0 ? 1 : -1
 		let stepsToMove = max(1, Int((abs(delta) / (1 / levels)).rounded()))
 		let sdrTarget = steppedTarget(from: starting, delta: delta)
+		let dimmer = SoftwareDimmingOverlay.shared
+
+		// Below the hardware minimum: software dim steps, then fully off.
+		if direction < 0, starting <= 0.0001, extra.intensity <= 0.001 {
+			dimmer.setLevel(dimmer.level + 1)
+			publish(brightness: 0, touchDate: true)
+			return 0
+		}
+		if direction > 0, dimmer.level > 0 {
+			dimmer.setLevel(dimmer.level - 1)
+			publish(brightness: 0, touchDate: true)
+			return 0
+		}
 
 		// Already in / entering XDR headroom while dimming — only two steps: MAX → 50% → off.
 		if direction < 0, extra.intensity > 0.001 {
@@ -99,7 +112,9 @@ final class BrightnessManager: ObservableObject {
 			if !Defaults[.extraBrightnessEnabled] {
 				Defaults[.extraBrightnessEnabled] = true
 			}
-			if starting < 0.999 || rawBrightness < 0.999 {
+			// Always re-assert 1.0 when entering XDR: forces the backlight's
+			// linear level to its true SDR max even if user brightness read 1.0.
+			if extra.intensity <= 0.001 || starting < 0.999 || rawBrightness < 0.999 {
 				_ = await client.setScreenBrightness(1.0)
 			}
 			publish(brightness: 1.0, touchDate: true)
@@ -130,6 +145,7 @@ final class BrightnessManager: ObservableObject {
 			if clamped < 0.98 {
 				ExtraBrightnessManager.shared.setIntensity(0)
 			}
+			if clamped > 0 { SoftwareDimmingOverlay.shared.setLevel(0) }
 			let ok = await client.setScreenBrightness(clamped)
 			if ok {
 				publish(brightness: clamped, touchDate: true)
